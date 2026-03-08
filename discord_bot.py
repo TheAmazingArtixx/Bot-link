@@ -33,7 +33,7 @@ BOT_TOKEN   = os.environ.get("BOT_TOKEN",   "MANQUANT")
 GUILD_ID    = int(os.environ.get("GUILD_ID", "0"))
 ROLE_LINKED = os.environ.get("ROLE_LINKED", "Lié Nova Life")
 API_SECRET  = os.environ.get("API_SECRET",  "changez_moi")
-API_PORT    = int(os.environ.get("PORT",     "5000"))  # Railway injecte PORT automatiquement
+API_PORT    = int(os.environ.get("PORT",     "7772"))  # Railway injecte PORT automatiquement
 
 # ============================================================
 # Stockage en mémoire des codes
