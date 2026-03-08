@@ -1,48 +1,45 @@
 # ============================================================
 #   Bot Discord : DiscordLink
 #   Auteur      : ArtiXX
-#   Description : Commande /link <code> pour lier son compte
-#                 Discord à son personnage Nova Life.
-#                 Le bot renomme l'utilisateur avec
-#                 "Prénom NOM" automatiquement.
+#   Version     : 1.1
 #
-#   Dépendances :
-#       pip install discord.py aiohttp flask
+#   Déploiement sur Railway.app :
+#     1. Crée un repo GitHub avec ce fichier + requirements.txt
+#     2. Connecte Railway à ton GitHub
+#     3. Dans Railway > Variables, ajoute les variables ci-dessous
+#     4. Railway build et lance automatiquement
 #
-#   Hébergement GRATUIT recommandé :
-#       → Railway.app  (https://railway.app)       ← Le plus simple, 5$/mois offert
-#       → Render.com   (https://render.com)        ← Gratuit avec sleep automatique
-#       → Fl0.com      (https://fl0.com)           ← Gratuit, très simple
-#       → Replit.com   (https://replit.com)        ← Gratuit, idéal pour débuter
-#
-#   Lancer le bot :
-#       python bot.py
+#   Variables d'environnement à définir sur Railway :
+#     BOT_TOKEN    → Token de ton bot Discord
+#     GUILD_ID     → ID de ton serveur Discord
+#     ROLE_LINKED  → Nom du rôle à donner (ex: "Lié Nova Life")
+#     API_SECRET   → Mot de passe secret partagé avec le plugin C#
+#                    (protège l'API HTTP contre les accès non autorisés)
 # ============================================================
 
+import os
 import discord
 from discord import app_commands
 from discord.ext import commands
 import aiohttp
-import asyncio
 import threading
+import time
 from flask import Flask, request, jsonify
-import os
 
 # ============================================================
-# ⚙️  CONFIGURATION — modifie ces valeurs avant de lancer !
+# ⚙️ Configuration via variables d'environnement (JAMAIS en dur !)
 # ============================================================
+BOT_TOKEN   = os.environ.get("BOT_TOKEN",   "MANQUANT")
+GUILD_ID    = int(os.environ.get("GUILD_ID", "0"))
+ROLE_LINKED = os.environ.get("ROLE_LINKED", "Lié Nova Life")
+API_SECRET  = os.environ.get("API_SECRET",  "changez_moi")
+API_PORT    = int(os.environ.get("PORT",     "5000"))  # Railway injecte PORT automatiquement
 
-BOT_TOKEN   = "MTQ4MDMyODg3OTM4NTIxNTA4Nw.G7Stmt.dz9EfUCdyRqo2VQ94C9cdEZHWdWZ1dGlAC1h6Y"          # Token du bot Discord
-GUILD_ID    = 1480326517220180030            # ID de ton serveur Discord
-ROLE_LINKED = "Citoyen"              # Nom du rôle à attribuer après liaison (crée-le sur Discord)
-API_PORT    = 5000                          # Port de l'API HTTP locale (doit correspondre au plugin C#)
-
 # ============================================================
-# Stockage en mémoire des codes valides
-# { "code": { "charId": int, "fullName": str, "expires": float } }
-# Ce dictionnaire est alimenté par l'API HTTP reçue depuis le serveur Nova Life
+# Stockage en mémoire des codes
+# { "123456": { "charId": 42, "fullName": "Jean DUPONT", "expires": 1700000000.0 } }
 # ============================================================
-pending_codes: dict[str, dict] = {}
+pending_codes: dict = {}
 
 # ============================================================
 # Bot Discord
@@ -57,7 +54,7 @@ tree = bot.tree
 @bot.event
 async def on_ready():
     await tree.sync(guild=discord.Object(id=GUILD_ID))
-    print(f"✅ Bot connecté en tant que {bot.user} — Commandes synchronisées sur le serveur {GUILD_ID}")
+    print(f"✅ Bot connecté : {bot.user} | Serveur : {GUILD_ID}")
 
 
 # ============================================================
@@ -74,7 +71,7 @@ async def link(interaction: discord.Interaction, code: str):
 
     code = code.strip()
 
-    # Vérification du format
+    # Validation du format
     if not code.isdigit() or len(code) != 6:
         await interaction.followup.send(
             "❌ Le code doit être un nombre à **6 chiffres**.\n"
@@ -83,56 +80,54 @@ async def link(interaction: discord.Interaction, code: str):
         )
         return
 
-    # Vérification via l'API HTTP du plugin Nova Life
-    async with aiohttp.ClientSession() as session:
-        try:
-            async with session.post(
-                f"http://127.0.0.1:{API_PORT}/validate",
-                json={"code": code},
-                timeout=aiohttp.ClientTimeout(total=5)
-            ) as resp:
-                data = await resp.json()
-        except Exception as e:
-            await interaction.followup.send(
-                "❌ Impossible de contacter le serveur Nova Life. Est-il en ligne ?\n"
-                f"`{e}`",
-                ephemeral=True
-            )
-            return
-
-    if not data.get("success"):
+    # ── Vérification du code dans le dictionnaire local ─────
+    if code not in pending_codes:
         await interaction.followup.send(
-            f"❌ {data.get('error', 'Code invalide ou expiré.')}\n"
+            "❌ Code invalide ou déjà utilisé.\n"
             "Génère un nouveau code avec `/discord` en jeu.",
             ephemeral=True
         )
         return
 
-    full_name = data["fullName"]  # ex: "Jean DUPONT"
-    guild = bot.get_guild(GUILD_ID)
+    entry = pending_codes[code]
+
+    if time.time() > entry["expires"]:
+        del pending_codes[code]
+        await interaction.followup.send(
+            "❌ Ce code a **expiré**.\n"
+            "Génère-en un nouveau avec `/discord` en jeu.",
+            ephemeral=True
+        )
+        return
+
+    full_name = entry["fullName"]
+    del pending_codes[code]  # Usage unique
+
+    # ── Récupération du membre Discord ───────────────────────
+    guild  = bot.get_guild(GUILD_ID)
     member = guild.get_member(interaction.user.id)
 
     if member is None:
-        await interaction.followup.send("❌ Impossible de trouver ton profil dans ce serveur.", ephemeral=True)
+        await interaction.followup.send(
+            "❌ Impossible de trouver ton profil dans ce serveur.",
+            ephemeral=True
+        )
         return
 
-    # ── Renommer le membre avec son identité Nova Life ──────
+    # ── Renommer le membre avec son identité Nova Life ───────
+    rename_ok = True
     try:
         await member.edit(nick=full_name)
     except discord.Forbidden:
-        await interaction.followup.send(
-            f"⚠️ Je n'ai pas pu te renommer en **{full_name}** (permissions insuffisantes).\n"
-            "Demande à un admin de le faire manuellement.",
-            ephemeral=True
-        )
+        rename_ok = False
 
-    # ── Attribuer le rôle "Lié Nova Life" ───────────────────
+    # ── Attribuer le rôle ────────────────────────────────────
     role = discord.utils.get(guild.roles, name=ROLE_LINKED)
     if role:
         try:
             await member.add_roles(role)
         except discord.Forbidden:
-            pass  # On continue même si le rôle échoue
+            pass
 
     # ── Message de confirmation ──────────────────────────────
     embed = discord.Embed(
@@ -140,7 +135,9 @@ async def link(interaction: discord.Interaction, code: str):
         description=(
             f"Ton compte Discord est maintenant lié au personnage\n"
             f"**{full_name}** sur Nova Life.\n\n"
-            f"Ton pseudo a été mis à jour sur ce serveur."
+            + ("" if rename_ok else
+               f"⚠️ Je n'ai pas pu te renommer en **{full_name}**.\n"
+               "Demande à un admin de le faire manuellement.\n\n")
         ),
         color=0x57F287
     )
@@ -151,56 +148,39 @@ async def link(interaction: discord.Interaction, code: str):
 
 
 # ============================================================
-# Micro API HTTP Flask — reçoit les codes du plugin C#
-# Écoute sur le même port que API_PORT dans DiscordLink.cs
+# API HTTP Flask — reçoit les codes depuis le plugin Nova Life
 #
-# Endpoint POST /validate
-#   Body JSON : { "code": "123456" }
-#   Réponse   : { "success": true,  "fullName": "Jean DUPONT" }
-#               { "success": false, "error": "..." }
-#
-# Note : sur Railway / Render, cette API est accessible
-#        depuis le serveur Nova Life via son IP publique.
+# Sécurité : chaque requête doit porter le header
+#   X-API-Secret: <API_SECRET>
+#   → Même valeur que la variable d'env API_SECRET
 # ============================================================
 flask_app = Flask(__name__)
 
-@flask_app.route("/validate", methods=["POST"])
-def validate_code():
-    data = request.get_json()
-    code = str(data.get("code", "")).strip()
 
-    import time
-
-    if code not in pending_codes:
-        return jsonify({"success": False, "error": "Code invalide ou déjà utilisé."})
-
-    entry = pending_codes[code]
-
-    if time.time() > entry["expires"]:
-        del pending_codes[code]
-        return jsonify({"success": False, "error": "Ce code a expiré. Génère-en un nouveau avec /discord en jeu."})
-
-    full_name = entry["fullName"]
-    del pending_codes[code]  # Usage unique
-    return jsonify({"success": True, "fullName": full_name})
+def check_secret(req):
+    """Vérifie le secret partagé dans le header de la requête."""
+    return req.headers.get("X-Api-Secret") == API_SECRET
 
 
 @flask_app.route("/register", methods=["POST"])
 def register_code():
     """
-    Endpoint appelé par le plugin Nova Life pour enregistrer un nouveau code.
-    Body JSON : { "code": "123456", "charId": 42, "fullName": "Jean DUPONT" }
+    Enregistre un nouveau code envoyé par le plugin Nova Life.
+    Header requis : X-Api-Secret: <API_SECRET>
+    Body JSON     : { "code": "123456", "charId": 42, "fullName": "Jean DUPONT" }
     """
-    import time
-    data = request.get_json()
-    code     = str(data.get("code", "")).strip()
-    char_id  = data.get("charId")
+    if not check_secret(request):
+        return jsonify({"success": False, "error": "Non autorisé."}), 401
+
+    data      = request.get_json(silent=True) or {}
+    code      = str(data.get("code", "")).strip()
+    char_id   = data.get("charId")
     full_name = data.get("fullName", "")
 
     if not code or not char_id or not full_name:
         return jsonify({"success": False, "error": "Données manquantes."}), 400
 
-    # Supprimer un éventuel ancien code du même joueur
+    # Supprimer l'éventuel ancien code du même joueur
     to_remove = [k for k, v in pending_codes.items() if v["charId"] == char_id]
     for k in to_remove:
         del pending_codes[k]
@@ -210,7 +190,14 @@ def register_code():
         "fullName": full_name,
         "expires":  time.time() + 10 * 60  # 10 minutes
     }
+    print(f"[API] Code enregistré : {code} → {full_name}")
     return jsonify({"success": True})
+
+
+@flask_app.route("/health", methods=["GET"])
+def health():
+    """Endpoint de santé — Railway l'utilise pour vérifier que le bot tourne."""
+    return jsonify({"status": "ok", "bot": str(bot.user)}), 200
 
 
 def run_flask():
@@ -221,10 +208,12 @@ def run_flask():
 # Point d'entrée
 # ============================================================
 if __name__ == "__main__":
-    # Lance Flask dans un thread séparé
+    if BOT_TOKEN == "MANQUANT":
+        print("❌ BOT_TOKEN non défini ! Ajoute-le dans les variables Railway.")
+        exit(1)
+
     flask_thread = threading.Thread(target=run_flask, daemon=True)
     flask_thread.start()
     print(f"🌐 API HTTP démarrée sur le port {API_PORT}")
 
-    # Lance le bot Discord
     bot.run(BOT_TOKEN)
